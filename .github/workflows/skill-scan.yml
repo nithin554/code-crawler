@@ -1,0 +1,106 @@
+name: Scan Agent Skill
+
+# SkillSpector is NVIDIA's security scanner for agent skills. ClawHub runs it
+# (with ClawScan and A.I.G) when a skill is published, and its findings are what
+# the code-crawler 0.1.89 audit reported. Running the same scanner here catches
+# a regression on the pull request instead of after the registry publishes it.
+#
+# Static analysis only: it is deterministic, needs no provider credentials, and
+# the LLM tier that compares prose with code is not reproducible run to run.
+# The pre-fix 0.1.89 skill scores MEDIUM with six static findings (three MCP Rug
+# Pull, two Excessive Agency, one Agent Snooping), so this gate does catch the
+# classes the audit flagged. A clean scan is what allows the release through.
+#
+# The version lives in .github/skillspector/requirements.txt so Dependabot's
+# pip ecosystem raises it, rather than a literal that a test would restate.
+#
+# `--fail-on-incomplete` is deliberate: a security gate that passes on a partial
+# scan is not a gate. If a future skill needs an exclusion, add it to the scan
+# command with a comment explaining why the coverage gap is acceptable.
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  skillspector:
+    name: skillspector
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write # SARIF upload to code scanning
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install SkillSpector
+        run: |
+          python -m pip install --disable-pip-version-check \
+            -r .github/skillspector/requirements.txt
+
+      # Prints the findings to the log and fails the check on any of them.
+      - name: Scan skills
+        run: |
+          skillspector scan skills \
+            --recursive \
+            --no-llm \
+            --fail-on-findings \
+            --fail-on-incomplete \
+            --format terminal
+
+      # The report is also written in the formats other tools consume. These
+      # steps run even after the gate fails so the failure is triageable.
+      - name: Write a SARIF report
+        if: always()
+        run: |
+          skillspector scan skills \
+            --recursive \
+            --no-llm \
+            --format sarif \
+            --output skillspector.sarif || true
+          # SkillSpector writes UTF-8 with a BOM; SARIF consumers expect plain
+          # UTF-8.
+          if [ -f skillspector.sarif ]; then
+            sed -i '1s/^\xEF\xBB\xBF//' skillspector.sarif
+          fi
+
+      - name: Write a JSON report
+        if: always()
+        run: |
+          skillspector scan skills \
+            --recursive \
+            --no-llm \
+            --format json \
+            --output skillspector.json || true
+
+      # A pull request from a fork gets a read-only token, and code scanning may
+      # be unavailable on a private repository; the check itself is what blocks
+      # the change, so a failed upload must not mask a clean scan.
+      - name: Upload SARIF to code scanning
+        if: >-
+          always() && hashFiles('skillspector.sarif') != '' &&
+          (github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
+        continue-on-error: true
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: skillspector.sarif
+          category: skillspector
+
+      - name: Upload the SkillSpector report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: skillspector-report
+          path: |
+            skillspector.sarif
+            skillspector.json
+          if-no-files-found: warn
+          retention-days: 7

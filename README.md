@@ -268,10 +268,14 @@ search for text. The full comparison, method and caveats are on the
 ## CI & publishing
 
 GitHub Actions runs on every pull request (`pull-request.yml`): `npm ci` →
-typecheck → tests → build → smoke-test of the built CLI.
+typecheck → tests → build → smoke-test of the built CLI. A separate `skill-scan`
+job runs NVIDIA [SkillSpector](https://docs.nvidia.com/skills/scanning-agent-skills)
+over `skills/` with static analysis and `--fail-on-findings`, so a security
+regression in the published skill fails the pull request instead of the
+registry's audit.
 
-Merges to `main` trigger `publish.yml`, which re-runs the same checks and then,
-if green, **auto-releases**:
+Merges to `main` trigger `publish.yml`, which re-runs the same checks — including
+the SkillSpector gate — and then, if green, **auto-releases**:
 
 1. Reads the most recent `v*` tag (or `package.json` version on the first run),
    computes the next patch version, and pushes a `vX.Y.Z` tag.

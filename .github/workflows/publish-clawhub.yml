@@ -15,7 +15,8 @@ name: Publish Skill to ClawHub
 # "Build & Publish" tags every push to main and calls this one with that tag, so
 # the skill ships from the released commit rather than from a moving branch.
 # `workflow_dispatch` publishes by hand (dry run by default) and is how a
-# previously failed publish is retried.
+# previously failed publish is retried; a real dispatch assumes its tag already
+# passed the SkillSpector gate that publish.yml runs before the publish jobs.
 #
 # The skill version is the release tag without the leading `v`, matching the
 # plugin workflow, so one ClawHub version maps to one repository release.

@@ -1,0 +1,3 @@
+# SkillSpector is NVIDIA's security scanner for agent skills. CI runs it over
+# skills/ and blocks on any finding; Dependabot's pip ecosystem raises this pin.
+skillspector==2.13.7

@@ -513,6 +513,46 @@ describe("ClawHub plugin bundle", () => {
   });
 });
 
+describe("agent skill security scanning", () => {
+  it("pins the scanner in a manifest Dependabot can raise", () => {
+    const requirements = read(path.join(".github", "skillspector", "requirements.txt"));
+    const pin = requirements
+      .split(/\r?\n/)
+      .map((entry) => entry.trim())
+      .find((entry) => entry.startsWith("skillspector"));
+
+    expect(pin).toMatch(/^skillspector==\d+\.\d+\.\d+$/);
+    expect(workflow(".github/dependabot.yml")).toContain('package-ecosystem: "pip"');
+  });
+
+  // Static analysis is deterministic and needs no provider credentials. The
+  // pre-fix 0.1.89 skill scores MEDIUM with six static findings, so this gate
+  // catches the classes ClawHub's audit flagged.
+  it("scans the published skills and fails on any finding", () => {
+    const scan = jobBlock(workflow(".github/workflows/skill-scan.yml"), "skillspector");
+
+    expect(scan).toContain("-r .github/skillspector/requirements.txt");
+    expect(scan).toContain("skillspector scan skills");
+    expect(scan).toContain("--recursive");
+    expect(scan).toContain("--no-llm");
+    expect(scan).toContain("--fail-on-findings");
+    expect(scan).toContain("--fail-on-incomplete");
+  });
+
+  it("runs on every pull request and gates the release", () => {
+    const pr = workflow(".github/workflows/pull-request.yml");
+    expect(pr).toContain("uses: ./.github/workflows/skill-scan.yml");
+    expect(jobBlock(pr, "skill-scan")).toContain("security-events: write");
+
+    const publish = workflow(".github/workflows/publish.yml");
+    expect(publish).toContain("uses: ./.github/workflows/skill-scan.yml");
+    expect(jobBlock(publish, "skill-scan")).toContain("security-events: write");
+    for (const job of ["build-and-publish", "publish-clawhub", "publish-clawhub-plugin"]) {
+      expect(jobBlock(publish, job)).toMatch(/^ {6}- skill-scan$/m);
+    }
+  });
+});
+
 // A test that restates a dependency version blocks that dependency's own
 // upgrade: the bump lands, the pinned assertion fails, and the Dependabot PR
 // stalls for a reason unrelated to the change. Assert the property instead --

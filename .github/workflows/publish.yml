@@ -58,6 +58,16 @@ jobs:
           gh release create "${{ steps.create-tag.outputs.tag }}" \
             --title "${{ steps.create-tag.outputs.tag }}" \
             --notes "Automated release for latest commit after merge"
+
+  # The same scanner ClawHub runs on a published skill. Gating the release on it
+  # keeps a skill regression from reaching npm or either registry.
+  skill-scan:
+    name: skill security scan
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/skill-scan.yml
+
   build-and-test:
     name: build-and-test (node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
@@ -106,6 +116,7 @@ jobs:
     needs:
       - create-release
       - build-and-test
+      - skill-scan
     environment:
       name: npmjs-publish
       url: https://www.npmjs.com/package/@nithin554/code-crawler
@@ -228,6 +239,7 @@ jobs:
     needs:
       - create-release
       - build-and-test
+      - skill-scan
     if: github.actor != 'dependabot[bot]'
     # A called workflow can only narrow this job's permissions, never widen them,
     # so every grant the nested jobs ask for has to be made here or the whole
@@ -251,6 +263,7 @@ jobs:
     needs:
       - create-release
       - build-and-test
+      - skill-scan
     if: github.actor != 'dependabot[bot]'
     # Same reasoning as publish-clawhub: the grants live on the job because a
     # called workflow can only narrow them, and this one only downloads this
