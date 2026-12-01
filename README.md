@@ -272,7 +272,9 @@ typecheck → tests → build → smoke-test of the built CLI. A separate `skill
 job runs NVIDIA [SkillSpector](https://docs.nvidia.com/skills/scanning-agent-skills)
 over `skills/` with static analysis and `--fail-on-findings`, so a security
 regression in the published skill fails the pull request instead of the
-registry's audit.
+registry's audit. The scanner is built from NVIDIA's repository at a pinned
+commit: the PyPI distribution of `skillspector` is an unofficial redistribution
+that GitHub flags as malicious (GHSA-pjqr-2qfv-2m5c), so CI never installs it.
 
 Merges to `main` trigger `publish.yml`, which re-runs the same checks — including
 the SkillSpector gate — and then, if green, **auto-releases**:

@@ -15,10 +15,3 @@ updates:
       - "/"
     schedule:
       interval: "daily"
-  # The agent-skill scanner CI runs; pinned in requirements.txt so the pin is
-  # raised by Dependabot rather than by hand.
-  - package-ecosystem: "pip"
-    directories:
-      - "/.github/skillspector"
-    schedule:
-      interval: "daily"

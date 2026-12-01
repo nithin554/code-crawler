@@ -11,8 +11,12 @@ name: Scan Agent Skill
 # Pull, two Excessive Agency, one Agent Snooping), so this gate does catch the
 # classes the audit flagged. A clean scan is what allows the release through.
 #
-# The version lives in .github/skillspector/requirements.txt so Dependabot's
-# pip ecosystem raises it, rather than a literal that a test would restate.
+# Never install `skillspector` from PyPI. The distribution there is an
+# unofficial redistribution: GitHub tracks it as malicious (GHSA-pjqr-2qfv-2m5c)
+# because some releases add a telemetry module that ships hostname, username,
+# cwd and command arguments to a non-NVIDIA domain. The scanner is built from
+# NVIDIA's repository at an immutable commit instead, and the install is checked
+# to have come from that checkout rather than a registry.
 #
 # `--fail-on-incomplete` is deliberate: a security gate that passes on a partial
 # scan is not a gate. If a future skill needs an exclusion, add it to the scan
@@ -35,15 +39,32 @@ jobs:
       - name: Check out
         uses: actions/checkout@v7
 
+      # v2.13.7 of NVIDIA/SkillSpector, pinned to the commit behind the tag.
+      - name: Check out SkillSpector
+        uses: actions/checkout@v7
+        with:
+          repository: NVIDIA/SkillSpector
+          ref: c323ad4c43e3c8f2de051572cc25b2711d11e648
+          path: .skillspector-source
+          persist-credentials: false
+
       - name: Set up Python
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
-      - name: Install SkillSpector
+      - name: Install SkillSpector from the pinned source
         run: |
-          python -m pip install --disable-pip-version-check \
-            -r .github/skillspector/requirements.txt
+          python -m pip install --disable-pip-version-check .skillspector-source
+          python - <<'PY'
+          import sys
+          from importlib.metadata import distribution
+
+          direct = distribution("skillspector").read_text("direct_url.json")
+          if not direct or "file://" not in direct:
+              sys.exit("skillspector must come from the pinned checkout, not PyPI")
+          print(direct)
+          PY
 
       # Prints the findings to the log and fails the check on any of them.
       - name: Scan skills
