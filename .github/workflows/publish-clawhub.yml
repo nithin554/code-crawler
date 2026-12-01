@@ -1,128 +1,216 @@
 name: Publish Skill to ClawHub
 
-# Publishes skills/code-crawler with the official openclaw/clawhub reusable
-# workflow, so the publish path is the one ClawHub maintains rather than a copy
-# of it kept in this repository.
+# Publishes skills/code-crawler to ClawHub with the official `clawhub` CLI,
+# pinned to a reviewed release.
+#
+# This used to delegate to openclaw/clawhub's `skill-publish.yml` reusable
+# workflow. That workflow has no `version` input: it always asks for the patch
+# bump of whichever version the registry currently reports as "latest". A version
+# that was submitted but not yet promoted leaves "latest" one behind, so the next
+# release requested a version that already existed and every merge failed with
+# "Version X already exists" until someone intervened. The CLI is therefore
+# invoked directly, with the release tag as an explicit version, which is both
+# deterministic and idempotent.
 #
 # "Build & Publish" tags every push to main and calls this one with that tag, so
 # the skill ships from the released commit rather than from a moving branch.
 # `workflow_dispatch` publishes by hand (dry run by default) and is how a
-# previously failed publish is retried.
+# previously failed publish is retried; a real dispatch assumes its tag already
+# passed the SkillSpector gate that publish.yml runs before the publish jobs.
 #
-# Pinned to a release tag because upstream has no `v1` floating ref. One tag
-# serves both workflows: skill-publish first appears in v0.23.0, and
-# package-publish only understands `.claude-plugin` bundles from v0.24.0 on
-# (v0.12.0 wanted an `openclaw.bundle.json`), so v0.24.1 is the oldest tag that
-# publishes everything this repository ships.
+# The skill version is the release tag without the leading `v`, matching the
+# plugin workflow, so one ClawHub version maps to one repository release.
+# Re-running a tag is safe: "Version already exists" means that release was
+# already published and is treated as success.
 #
-# Upstream derives the skill version itself - the workflow takes no `version`
-# input - by bumping the patch of whatever the registry already reports as the
-# latest version, and defaults to 1.0.0 when it reports none. The skill version
-# therefore follows ClawHub's own history and is not tied to this repository's
-# release tags.
+# Requires a CLAWHUB_TOKEN repository secret, not an environment secret. The CLI
+# has no token environment variable, so the secret is written into the JSON file
+# named by CLAWHUB_CONFIG_PATH for the length of the job.
 #
-# Requires a CLAWHUB_TOKEN repository secret, not an environment secret. Upstream
-# reads it under the name `clawhub_token`, so it is renamed at this boundary;
-# `secrets: inherit` would not rename it. An environment secret cannot be used
-# here: only a job that declares the environment can read one, and a `uses:` job
-# cannot declare one. Forwarding the value through a job output does not work
-# either - GitHub refuses to emit a secret-valued output and warns `Skip output
-# '<name>' since it may contain secret` - so the secret has to be repository-wide.
-#
-# The publish is gated on the `clawhub-publish` environment, whose deployment
-# branch policy allows only `main`. A `uses:` job cannot declare an environment,
-# so the gate is a separate `guard` job that everything else depends on.
+# The publish job declares the `clawhub-publish` environment, whose deployment
+# branch policy allows only `main`, so nothing else in the repository can reach
+# the registry.
 
 on:
   workflow_call:
     inputs:
       tag:
-        description: "Release tag to publish from, for example v0.1.68"
+        description: "Release tag to publish from, for example v0.1.105"
         type: string
-        required: false
-        default: ""
+        required: true
       dry_run:
         description: "Validate the skill without publishing it"
         type: boolean
+        required: false
         default: false
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish from (empty publishes the dispatched ref)"
+        description: "Release tag to publish from, for example v0.1.105"
         type: string
-        required: false
-        default: ""
+        required: true
       dry_run:
         description: "Validate the skill without publishing it"
         type: boolean
+        required: false
         default: true
 
 permissions: {}
 
+# Upstream has no floating `v1` ref, so the CLI is pinned to a release tag that
+# has been reviewed. The plugin workflow pins its own copy of the same CLI; the
+# two were decoupled when this workflow stopped calling the reusable upstream
+# workflow, so each is bumped deliberately.
+env:
+  CLAWHUB_CLI_VERSION: "0.27.0"
+
 jobs:
-  # The `clawhub-publish` environment only allows deployments from `main`, so a
-  # dispatch from a branch or tag stops here instead of writing to the registry.
-  # This is its own job because a job that calls a reusable workflow cannot
-  # declare an environment, and the gate has to sit in front of the publish.
-  guard:
-    name: guard
+  # The CLI is told the version explicitly, and no expression function strips a
+  # leading `v`, so the tag is normalised in a throwaway job first.
+  prepare:
+    name: prepare
     runs-on: ubuntu-latest
-    environment: clawhub-publish
     permissions: {}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
-      - name: Confirm this ref may publish
+      - name: Derive the skill version from the tag
+        id: version
         shell: bash
-        run: echo "Publishing from ${GITHUB_REF}"
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?(\+[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::cannot derive a skill version from tag '$TAG'"
+            exit 1
+          fi
+          echo "Publishing skills/code-crawler@$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   publish:
     name: publish
-    needs: guard
-    # No `v1` ref exists upstream, so a release tag is the only pinnable ref.
-    uses: openclaw/clawhub/.github/workflows/skill-publish.yml@v0.27.0
-    # A called workflow can only narrow the caller's token, so the OIDC grant the
-    # upstream workflow needs to pin its own CLI source has to be made here.
+    needs: prepare
+    runs-on: ubuntu-latest
+    # Only `main` may deploy to this environment, so a dispatch from a branch or
+    # tag stops here instead of writing to the registry.
+    environment: clawhub-publish
+    # The registry is only written through the credential in the environment,
+    # so the job itself needs nothing beyond reading the checked-out tag.
     permissions:
       contents: read
-      id-token: write
     # Never cancel a run that is mid-upload.
     concurrency:
       group: clawhub-publish
       cancel-in-progress: false
-    with:
-      skill_path: skills/code-crawler
-      owner: nithin554
-      ref: ${{ inputs.tag }}
-      dry_run: ${{ inputs.dry_run }}
-      categories: development
-      topics: code-analysis,call-graph,static-analysis,mcp,dead-code
-      changelog: ${{ inputs.tag != '' && format('Release {0}', inputs.tag) || '' }}
-    secrets:
-      clawhub_token: ${{ secrets.CLAWHUB_TOKEN }}
+    steps:
+      # The tag rather than the dispatched ref, so a retry of an older release
+      # publishes the tree that release was cut from.
+      - name: Check out the release tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      # The CLI requires Node.js 22.13+ or 24+, so the runtime is pinned instead
+      # of inherited from the runner image.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Write the ClawHub config
+        shell: bash
+        env:
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" != "true" && -z "${CLAWHUB_TOKEN// /}" ]]; then
+            echo "::error::CLAWHUB_TOKEN is not set; a real skill publish needs the repository secret."
+            exit 1
+          fi
+          node -e '
+          const fs = require("node:fs");
+          const file = `${process.env.RUNNER_TEMP}/clawhub-config.json`;
+          const config = { registry: "https://clawhub.ai", token: process.env.CLAWHUB_TOKEN };
+          fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+          fs.appendFileSync(process.env.GITHUB_ENV, `CLAWHUB_CONFIG_PATH=${file}\n`);
+          '
+      # SKILL.md tells the reader which server version to run. Pinning it to the
+      # release keeps a published skill from advertising a server it was not
+      # written against, and keeps the scanned artifact free of an unpinned
+      # `npx` invocation.
+      - name: Pin the documented server version to this release
+        shell: bash
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$VERSION" node -e '
+          const fs = require("node:fs");
+          const file = "skills/code-crawler/SKILL.md";
+          const version = process.env.VERSION;
+          const name = "@nithin554/code-crawler";
+          const source = fs.readFileSync(file, "utf8");
+          const patched = source.replace(
+            /@nithin554\/code-crawler@[0-9A-Za-z.+-]+/g,
+            `${name}@${version}`,
+          );
+          if (patched === source) {
+            throw new Error(`no pinned ${name} version found in ${file}`);
+          }
+          fs.writeFileSync(file, patched);
+          '
+          grep -q "@nithin554/code-crawler@$VERSION" skills/code-crawler/SKILL.md
+      - name: Publish the skill
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          args=(
+            skill publish skills/code-crawler
+            --version "$VERSION"
+            --owner nithin554
+            --tags latest
+            --changelog "Release $TAG"
+            --categories development
+            --topics code-analysis,call-graph,static-analysis,mcp,dead-code
+            --source-repo "$GITHUB_REPOSITORY"
+            --source-commit "$(git rev-parse HEAD)"
+            --source-ref "refs/tags/$TAG"
+            --source-path skills/code-crawler
+            --json
+          )
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
 
-  # The registry answers a burst of writes with "Too many writes in a short
-  # period of time", and upstream makes exactly one attempt, so a throttle would
-  # otherwise turn into a failed release. One retry outlasts the advertised
-  # reset window; a dry run never writes, so it never needs one.
-  publish-retry:
-    name: publish (retry)
-    needs:
-      - guard
-      - publish
-    if: failure() && !inputs.dry_run
-    uses: openclaw/clawhub/.github/workflows/skill-publish.yml@v0.27.0
-    permissions:
-      contents: read
-      id-token: write
-    concurrency:
-      group: clawhub-publish
-      cancel-in-progress: false
-    with:
-      skill_path: skills/code-crawler
-      owner: nithin554
-      ref: ${{ inputs.tag }}
-      dry_run: false
-      categories: development
-      topics: code-analysis,call-graph,static-analysis,mcp,dead-code
-      changelog: ${{ inputs.tag != '' && format('Release {0}', inputs.tag) || '' }}
-    secrets:
-      clawhub_token: ${{ secrets.CLAWHUB_TOKEN }}
+          # The registry answers a burst of writes with "Too many writes in a
+          # short period of time", so a throttle would otherwise turn into a
+          # failed release. A version that already exists is the release this
+          # run was asked to publish, so it counts as success rather than as a
+          # collision: re-running a tag is idempotent.
+          for attempt in 1 2 3; do
+            echo "clawhub publish attempt $attempt"
+            set +e
+            output="$(npx --yes "clawhub@$CLAWHUB_CLI_VERSION" "${args[@]}" 2>&1)"
+            status=$?
+            set -e
+            printf '%s\n' "$output"
+            if [[ "$status" -eq 0 ]]; then
+              exit 0
+            fi
+            if grep -qE 'Version [^ ]+ already exists\. Increment the version number' <<<"$output"; then
+              echo "::notice::skills/code-crawler@$VERSION already exists; treating it as published."
+              exit 0
+            fi
+            if [[ "$attempt" -lt 3 ]]; then
+              sleep $((attempt * 15))
+            fi
+          done
+
+          echo "::error::could not publish skills/code-crawler@$VERSION after 3 attempts"
+          exit 1

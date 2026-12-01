@@ -58,6 +58,16 @@ jobs:
           gh release create "${{ steps.create-tag.outputs.tag }}" \
             --title "${{ steps.create-tag.outputs.tag }}" \
             --notes "Automated release for latest commit after merge"
+
+  # The same scanner ClawHub runs on a published skill. Gating the release on it
+  # keeps a skill regression from reaching npm or either registry.
+  skill-scan:
+    name: skill security scan
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/skill-scan.yml
+
   build-and-test:
     name: build-and-test (node ${{ matrix.node-version }})
     runs-on: ubuntu-latest
@@ -106,6 +116,7 @@ jobs:
     needs:
       - create-release
       - build-and-test
+      - skill-scan
     environment:
       name: npmjs-publish
       url: https://www.npmjs.com/package/@nithin554/code-crawler
@@ -156,6 +167,31 @@ jobs:
         shell: bash
         run: npm version "${{ needs.create-release.outputs.version }}" --no-git-tag-version
 
+      # The shipped Agent Plugins config launches the published package. An
+      # unpinned `npx` would run whatever the registry serves at that moment, so
+      # the release version is pinned into the copy that ships in the tarball.
+      - name: Pin the shipped MCP config to this release
+        shell: bash
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$VERSION" node -e '
+          const fs = require("node:fs");
+          const name = "@nithin554/code-crawler";
+          const version = process.env.VERSION;
+          const file = "mcp.json";
+          const config = JSON.parse(fs.readFileSync(file, "utf8"));
+          for (const server of Object.values(config.mcpServers ?? {})) {
+            if (!Array.isArray(server.args)) continue;
+            server.args = server.args.map((arg) =>
+              arg === name || arg.startsWith(`${name}@`) ? `${name}@${version}` : arg,
+            );
+          }
+          fs.writeFileSync(file, `${JSON.stringify(config, null, 2)}\n`);
+          '
+          grep -q "@nithin554/code-crawler@$VERSION" mcp.json
+
       - name: Publish package to npm
         shell: bash
         env:
@@ -203,20 +239,19 @@ jobs:
     needs:
       - create-release
       - build-and-test
+      - skill-scan
     if: github.actor != 'dependabot[bot]'
     # A called workflow can only narrow this job's permissions, never widen them,
     # so every grant the nested jobs ask for has to be made here or the whole
-    # workflow is rejected as invalid. It reads the release tag and checks that
-    # tag out, and swaps the OIDC token for the ClawHub credential. Publishing is
-    # limited to `main` by the `clawhub-publish` environment, which a job that
-    # calls a reusable workflow cannot declare itself, so the called workflow
-    # gates on it instead.
+    # workflow is rejected as invalid. This one only checks out the release tag,
+    # so it needs no write scope and no OIDC token: the ClawHub credential comes
+    # from the `clawhub-publish` environment declared inside the called workflow,
+    # which is also what keeps the registry off every ref except `main`.
     permissions:
       contents: read
-      id-token: write
     # Publishes the skill from the tag created above, so the bytes shipped are the
-    # released commit's. ClawHub assigns the skill version itself, so it is not
-    # the npm version. It depends on the tests only, not on the npm environment
+    # released commit's. The skill version is that tag, which makes re-running a
+    # release idempotent. It depends on the tests only, not on the npm environment
     # approvals, so a ClawHub fix does not need an npm release.
     uses: ./.github/workflows/publish-clawhub.yml
     with:
@@ -228,6 +263,7 @@ jobs:
     needs:
       - create-release
       - build-and-test
+      - skill-scan
     if: github.actor != 'dependabot[bot]'
     # Same reasoning as publish-clawhub: the grants live on the job because a
     # called workflow can only narrow them, and this one only downloads this

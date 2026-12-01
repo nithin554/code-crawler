@@ -1,7 +1,7 @@
 name: Publish Plugin to ClawHub
 
 # Publishes plugins/code-crawler to ClawHub as a ClawPack tarball, using the
-# official `clawhub` CLI pinned to the release the skill workflow calls.
+# official `clawhub` CLI pinned to a reviewed release.
 #
 # This used to delegate to openclaw/clawhub's `package-publish.yml` reusable
 # workflow, which cannot publish a bundle that carries a `package.json` - and
@@ -59,8 +59,9 @@ on:
 
 permissions: {}
 
-# Upstream has no floating `v1` ref, so the CLI is pinned to the same release
-# tag the skill workflow calls.
+# Upstream has no floating `v1` ref, so the CLI is pinned to a reviewed release.
+# The skill workflow pins its own copy independently, so each is bumped after
+# its own review rather than in lockstep.
 env:
   CLAWHUB_CLI_VERSION: "0.24.1"
 
@@ -127,6 +128,10 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag }}
+      # The committed bundle pins the server version it launches, because an
+      # unpinned `npx -y @nithin554/code-crawler` is a supply-chain finding in
+      # the ClawHub audit. Stamp the release version so the pin always names the
+      # server from the same release.
       - name: Stamp the release version into the bundle
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -134,12 +139,25 @@ jobs:
           set -euo pipefail
           node -e '
           const fs = require("node:fs");
-          const file = "plugins/code-crawler/package.json";
-          const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
-          pkg.version = process.env.VERSION;
-          fs.writeFileSync(file, `${JSON.stringify(pkg, null, 2)}\n`);
+          const version = process.env.VERSION;
+          const pkgFile = "plugins/code-crawler/package.json";
+          const pkg = JSON.parse(fs.readFileSync(pkgFile, "utf8"));
+          pkg.version = version;
+          fs.writeFileSync(pkgFile, `${JSON.stringify(pkg, null, 2)}\n`);
+
+          const mcpFile = "plugins/code-crawler/.mcp.json";
+          const name = "@nithin554/code-crawler";
+          const mcp = JSON.parse(fs.readFileSync(mcpFile, "utf8"));
+          for (const server of Object.values(mcp.mcpServers ?? {})) {
+            if (!Array.isArray(server.args)) continue;
+            server.args = server.args.map((arg) =>
+              arg === name || arg.startsWith(`${name}@`) ? `${name}@${version}` : arg,
+            );
+          }
+          fs.writeFileSync(mcpFile, `${JSON.stringify(mcp, null, 2)}\n`);
           '
           grep -q "\"version\": \"$VERSION\"" plugins/code-crawler/package.json
+          grep -q "@nithin554/code-crawler@$VERSION" plugins/code-crawler/.mcp.json
       # `npm pack` output is exactly the "gzip-compressed npm pack tarball" that
       # the ClawPack parser expects, and packing here is what upgrades the
       # release from the legacy ZIP that ClawHub flags as not ClawPack.

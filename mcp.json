@@ -4,7 +4,7 @@
     "code-crawler": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@nithin554/code-crawler", "serve"],
+      "args": ["-y", "@nithin554/code-crawler@0.1.105", "serve"],
       "env": {
         "CODECRAWLER_PLUGIN": "1",
         "CODECRAWLER_PLUGIN_ROOT": "${PLUGIN_ROOT}",

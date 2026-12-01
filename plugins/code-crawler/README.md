@@ -12,8 +12,9 @@ clawhub install code-crawler
 ```
 
 The bundle carries no server code: `.mcp.json` launches the published npm package
-with `npx -y @nithin554/code-crawler serve`, so every release of the plugin tracks
-the npm release with the same version.
+with `npx -y @nithin554/code-crawler@<version> serve`, so every release of the plugin
+tracks the npm release with the same version. The pin is stamped by the release
+workflow; an unpinned `npx` would run whatever the registry serves at that moment.
 
 `package.json` here is packaging metadata only. ClawHub reads a package manifest
 to inspect the bundle and to build its ClawPack artifact, and reports "package

@@ -268,10 +268,14 @@ search for text. The full comparison, method and caveats are on the
 ## CI & publishing
 
 GitHub Actions runs on every pull request (`pull-request.yml`): `npm ci` →
-typecheck → tests → build → smoke-test of the built CLI.
+typecheck → tests → build → smoke-test of the built CLI. A separate `skill-scan`
+job runs NVIDIA [SkillSpector](https://docs.nvidia.com/skills/scanning-agent-skills)
+over `skills/` with static analysis and `--fail-on-findings`, so a security
+regression in the published skill fails the pull request instead of the
+registry's audit.
 
-Merges to `main` trigger `publish.yml`, which re-runs the same checks and then,
-if green, **auto-releases**:
+Merges to `main` trigger `publish.yml`, which re-runs the same checks — including
+the SkillSpector gate — and then, if green, **auto-releases**:
 
 1. Reads the most recent `v*` tag (or `package.json` version on the first run),
    computes the next patch version, and pushes a `vX.Y.Z` tag.
@@ -307,7 +311,8 @@ copilot plugin marketplace add nithin554/code-crawler
 copilot plugin install code-crawler@code-crawler
 ```
 
-The plugin runs `npx -y @nithin554/code-crawler serve`. Agent Plugins clients start a
+The plugin runs `npx -y @nithin554/code-crawler@<release> serve`, pinned by the release
+workflow to the server from the same release. Agent Plugins clients start a
 plugin's stdio servers inside the plugin directory, so the server does not treat that
 directory as your checkout: it resolves a project from `crawl_project`, the client's
 workspace roots, or the project this session already selected, and keeps that graph in
@@ -317,10 +322,10 @@ uses. `CODECRAWLER_DB` still pins a single file when you want one.
 The same skill is published to [ClawHub](https://clawhub.ai) as `code-crawler`, and the
 plugin is published there too:
 
-- **Skill** — `clawhub install code-crawler`. ClawHub assigns this version by bumping the
-  patch digit of whatever it already published, so it advances one release at a time instead
-  of copying the npm version; a release whose skill publish fails leaves the two numbers one
-  apart until the next publish.
+- **Skill** — `clawhub install code-crawler`. The skill version is the release tag, so release
+  `v0.1.105` publishes the skill at `0.1.105`, matching the plugin and the npm package.
+  Re-running a tag is idempotent: ClawHub reporting that the version already exists is treated
+  as success, so a transient failure does not need a manual version bump.
 - **Plugin** — published as the `code-crawler` bundle plugin, versioned from the release tag:
   release `v0.1.67` publishes the bundle at `0.1.67`. The bundle's own
   `plugins/code-crawler/package.json` is packaging metadata — ClawHub needs a package
@@ -338,19 +343,17 @@ bundle had no manifest — the very thing ClawHub warns about.
 Publishing is restricted to `main`. The publishing jobs deploy through the `clawhub-publish`
 environment, whose deployment branch policy rejects any other ref, so a manual dispatch from
 a feature branch stops before it can upload. `CLAWHUB_TOKEN` is a repository secret, not an
-environment secret: the skill call hands it to upstream, which reads it as `clawhub_token`, and
-a job that calls a reusable workflow cannot declare an environment. Forwarding the value
-through a job output does not help either — GitHub refuses to emit a secret-valued output and
-logs `Skip output 'clawhub_token' since it may contain secret`.
+environment secret: the skill workflow writes it into the JSON config file the CLI reads for
+the length of the job. The environment is what keeps the registry off every other ref.
 
 ### One command
 
 [`add-mcp`](https://github.com/neon-solutions/add-mcp) registers the server in whichever
 client you name — Claude Code, Cursor, VS Code, Claude Desktop, Codex, OpenCode, Zed, and
-more (`npx add-mcp list-agents`). Run it from inside the repository you want indexed:
+more (`npx add-mcp@2.6.1 list-agents`). Run it from inside the repository you want indexed:
 
 ```bash
-npx add-mcp @nithin554/code-crawler --args serve -a cursor
+npx add-mcp@2.6.1 @nithin554/code-crawler@0.1.105 --args serve -a cursor
 ```
 
 That writes project-scoped config next to the code (`.mcp.json`, `.cursor/mcp.json`,
@@ -383,7 +386,7 @@ Any `npx`-capable client can run it without a local checkout:
   "mcpServers": {
     "code-crawler": {
       "command": "npx",
-      "args": ["-y", "@nithin554/code-crawler", "serve"]
+      "args": ["-y", "@nithin554/code-crawler@0.1.105", "serve"]
     }
   }
 }
@@ -491,11 +494,11 @@ answer, and `reference/edge-semantics.md` explaining `confidence`, `external`, a
 nodes.
 
 ```bash
-npx skills add nithin554/code-crawler
+npx skills@1.9.1 add nithin554/code-crawler
 ```
 
 The [skills CLI](https://skills.sh) finds it by convention and installs to whichever agents
-you pick; `npx skills update` refreshes it. To install by hand instead, copy the directory
+you pick; `npx skills@1.9.1 update` refreshes it. To install by hand instead, copy the directory
 into your client's skills folder (`~/.claude/skills/code-crawler/`,
 `.claude/skills/code-crawler/`, or a plugin's `skills/` root). No build step. See
 [`USAGE.md`](USAGE.md#installing-the-agent-skill).

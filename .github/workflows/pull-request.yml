@@ -5,6 +5,16 @@ on:
       - "**"
 
 jobs:
+  # SkillSpector is the scanner ClawHub runs on a published skill; see
+  # .github/workflows/skill-scan.yml. Running it on every pull request makes a
+  # security regression fail here rather than in the registry's audit.
+  skill-scan:
+    name: skill security scan
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/skill-scan.yml
+
   build-and-test:
     name: build-and-test (node ${{ matrix.node-version }})
     runs-on: ubuntu-latest

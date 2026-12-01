@@ -164,7 +164,9 @@ describe("skill install instructions", () => {
     // wrong owner or repo name installs nothing at all.
     const remote = /github\.com[/:]([^/\s]+)\/([^/\s.]+?)(?:\.git)?\s*$/.exec(pkg.repository.url);
     expect(remote, `unrecognised repository url: ${pkg.repository.url}`).not.toBeNull();
-    const shorthand = /npx skills add ([a-z0-9-]+\/[a-z0-9-]+)/i.exec(read(SKILL));
+    // The installer itself may be version-pinned; the repository shorthand it is
+    // given is what has to match pkg.repository.
+    const shorthand = /npx skills(?:@[\w.+-]+)? add ([a-z0-9-]+\/[a-z0-9-]+)/i.exec(read(SKILL));
     expect(shorthand?.[1], "SKILL.md does not document `npx skills add`").toBe(
       `${remote?.[1]}/${remote?.[2]}`
     );
@@ -173,8 +175,22 @@ describe("skill install instructions", () => {
   it("documents the add-mcp installer for the server", () => {
     // add-mcp registers the server, and a wrong package name there installs nothing.
     // Leaving it out entirely pushes the agent into hand-editing a config it does not own.
-    const addMcp = /npx add-mcp (@[a-z0-9-]+\/[a-z0-9-]+)/i.exec(read(SKILL))?.[1];
+    const addMcp = /npx add-mcp(?:@[\w.+-]+)? (@[a-z0-9-]+\/[a-z0-9-]+)/i.exec(read(SKILL))?.[1];
     expect(addMcp, "SKILL.md does not document `npx add-mcp`").toBe(pkg.name);
+  });
+
+  it("pins the installers it documents", () => {
+    // An unpinned `npx` runs whatever the registry serves at that moment; the
+    // ClawHub audit flags setup utilities and the server for exactly that.
+    const skill = read(SKILL);
+    for (const name of ["skills", "add-mcp"]) {
+      expect(skill, `${name} is not version-pinned`).toMatch(
+        new RegExp(`npx ${name}@\\d+\\.\\d+\\.\\d+`)
+      );
+    }
+    expect(skill).toMatch(
+      new RegExp(`npx -y ${pkg.name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}@\\d+\\.\\d+\\.\\d+`)
+    );
   });
 
   it("offers the one-line installers from every entry point", () => {
@@ -192,7 +208,7 @@ describe("skill install instructions", () => {
         "add-mcp"
       );
       expect(read(path.join(ROOT, surface)), `${surface} does not mention skills add`).toMatch(
-        /skills add|skills\.sh/
+        /skills(?:@[\w.+-]+)? add|skills\.sh/
       );
     }
   });
@@ -293,7 +309,7 @@ describe("skill install instructions", () => {
       const text = read(path.join(ROOT, surface));
       const invocations = text
         .split(/\r?\n/)
-        .filter((line) => line.includes("add-mcp @nithin554/code-crawler"));
+        .filter((line) => /add-mcp(?:@[\w.+-]+)? @nithin554\/code-crawler/.test(line));
       expect(invocations.length, `${surface} never shows an add-mcp command`).toBeGreaterThan(0);
       for (const invocation of invocations) {
         expect(
