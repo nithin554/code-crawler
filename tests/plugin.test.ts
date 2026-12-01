@@ -514,15 +514,19 @@ describe("ClawHub plugin bundle", () => {
 });
 
 describe("agent skill security scanning", () => {
-  it("pins the scanner in a manifest Dependabot can raise", () => {
-    const requirements = read(path.join(".github", "skillspector", "requirements.txt"));
-    const pin = requirements
-      .split(/\r?\n/)
-      .map((entry) => entry.trim())
-      .find((entry) => entry.startsWith("skillspector"));
+  // The PyPI distribution of `skillspector` is an unofficial redistribution
+  // flagged as malicious (GHSA-pjqr-2qfv-2m5c). CI must build NVIDIA's source
+  // at an immutable commit and must never install the registry package.
+  it("installs the scanner from the pinned NVIDIA source, not PyPI", () => {
+    const scan = jobBlock(workflow(".github/workflows/skill-scan.yml"), "skillspector");
 
-    expect(pin).toMatch(/^skillspector==\d+\.\d+\.\d+$/);
-    expect(workflow(".github/dependabot.yml")).toContain('package-ecosystem: "pip"');
+    expect(scan).toContain("repository: NVIDIA/SkillSpector");
+    expect(scan).toMatch(/^ {10}ref: [0-9a-f]{40}$/m);
+    expect(scan).toContain("path: .skillspector-source");
+    expect(scan).toContain("direct_url.json");
+    expect(scan).not.toContain("requirements.txt");
+    expect(scan).not.toMatch(/pip install[^\n]*\bskillspector(?![-.\w])/);
+    expect(workflow(".github/dependabot.yml")).not.toContain('package-ecosystem: "pip"');
   });
 
   // Static analysis is deterministic and needs no provider credentials. The
@@ -531,7 +535,6 @@ describe("agent skill security scanning", () => {
   it("scans the published skills and fails on any finding", () => {
     const scan = jobBlock(workflow(".github/workflows/skill-scan.yml"), "skillspector");
 
-    expect(scan).toContain("-r .github/skillspector/requirements.txt");
     expect(scan).toContain("skillspector scan skills");
     expect(scan).toContain("--recursive");
     expect(scan).toContain("--no-llm");
