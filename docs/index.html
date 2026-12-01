@@ -285,7 +285,7 @@ node dist/index.js status</code></pre>
               <p class="small muted" style="margin-top: 10px">
                 No local build needed — the published package runs the same way:
                 <code>npx -y @nithin554/code-crawler@latest</code>. Or let
-                <code>npx add-mcp @nithin554/code-crawler --args serve -a cursor</code> (run it
+                <code>npx add-mcp@2.6.1 @nithin554/code-crawler@0.1.105 --args serve -a cursor</code> (run it
                 inside the repository) write the entry for you.
                 <a href="usage.html#registry">Registry install →</a>
               </p>
@@ -305,7 +305,7 @@ List the aspects that intercept Payment#pay.</code></pre>
               <a href="usage.html">Usage</a>. Worked request/response pairs are in
               <a href="examples.html">Examples</a>, and the <a href="skill.html">agent skill</a>
               teaches your agent when to reach for the graph &mdash; install it with
-              <code>npx skills add nithin554/code-crawler</code>.
+              <code>npx skills@1.9.1 add nithin554/code-crawler</code>.
             </p>
             <p style="margin-top: 12px">
               Or install the whole plugin &mdash; server plus skill &mdash; from this
@@ -315,10 +315,10 @@ List the aspects that intercept Payment#pay.</code></pre>
               keeps its own graph at <code>&lt;project&gt;/.code-crawler/index.db</code>, so
               one plugin install serves every repository you open. The skill is also on
               <a href="https://clawhub.ai">ClawHub</a> as <code>code-crawler</code>
-              (<code>clawhub install code-crawler</code>), where ClawHub bumps the patch digit of
-              the version it holds, and as a plugin bundle versioned by the release tag
-              (<code>v0.1.67</code> &rarr; <code>0.1.67</code>). Both publishes are limited to
-              <code>main</code> by the <code>clawhub-publish</code> deployment environment.
+              (<code>clawhub install code-crawler</code>) at the release version
+              (<code>v0.1.105</code> &rarr; <code>0.1.105</code>), and as a plugin bundle
+              versioned the same way. Both publishes are limited to <code>main</code> by the
+              <code>clawhub-publish</code> deployment environment.
             </p>
           </div>
         </div>

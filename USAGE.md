@@ -164,11 +164,11 @@ failure payload — handlers never throw across the MCP boundary:
 it from inside the repository you want indexed:
 
 ```bash
-npx add-mcp @nithin554/code-crawler --args serve -a cursor
+npx add-mcp@2.6.1 @nithin554/code-crawler@0.1.105 --args serve -a cursor
 ```
 
 `-a` takes `claude-code`, `cursor`, `vscode`, `claude-desktop`, `codex`, `opencode`, `zed`,
-and more (`npx add-mcp list-agents` lists them all). Without `-g` the entry is written into
+and more (`npx add-mcp@2.6.1 list-agents` lists them all). Without `-g` the entry is written into
 the project (`.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`), which is what you want:
 one registration per repository, each with its own index. `-g` writes user-level config
 instead. The rest of this section is the hand-written equivalent, useful when you want to
@@ -208,7 +208,7 @@ question deserves a graph query and which is better answered by reading a file. 
 needs no build step and does not depend on `dist/`, so it can be installed on its own:
 
 ```bash
-npx skills add nithin554/code-crawler
+npx skills@1.9.1 add nithin554/code-crawler
 ```
 
 The [skills CLI](https://skills.sh) finds `skills/code-crawler/` by convention, asks which
@@ -217,10 +217,10 @@ the setup. Install to your user directory instead of the project with `-g`, or s
 prompts entirely:
 
 ```bash
-npx skills add nithin554/code-crawler -g -a claude-code -y
+npx skills@1.9.1 add nithin554/code-crawler -g -a claude-code -y
 ```
 
-`npx skills update` refreshes an installed copy. The CLI itself needs Node.js ≥ 22.20,
+`npx skills@1.9.1 update` refreshes an installed copy. The CLI itself needs Node.js ≥ 22.20,
 which is stricter than the server's floor.
 
 Installing the server separately, or copying by hand? The skill is also in the npm package:
@@ -270,17 +270,16 @@ plugin install serves every repository you open, each with its own database. Set
 `CODECRAWLER_DB` to pin a single file instead.
 
 The same skill is published to ClawHub as `code-crawler`
-(`clawhub install code-crawler`); ClawHub bumps the patch digit of whatever it already
-holds, so the skill advances one publish at a time rather than copying the npm version. The
-plugin is published there as well, versioned by the release tag: release `v0.1.67` publishes
-the bundle at `0.1.67`. The bundle's `package.json` is packaging metadata that ClawHub needs
-to inspect and pack it, so the publish stamps the tag's version into it instead of tracking a
-number by hand. The plugin publish runs the official `clawhub` CLI under Node, because
-upstream's reusable workflow inspects the artifact with `bun` and the CLI refuses to run
-there. Both publishes deploy through the `clawhub-publish` environment, which only accepts
-deployments from `main`. They authenticate with the `CLAWHUB_TOKEN` repository secret — the
-skill job cannot use an environment secret, because only a job that declares an environment
-can read its secrets and a job that calls a reusable workflow cannot declare one.
+(`clawhub install code-crawler`) at the release version: release `v0.1.105` publishes the
+skill at `0.1.105`, matching the npm package. Re-running a tag is idempotent, so a version
+ClawHub reports as already existing counts as published rather than as a failure. The plugin
+is published there as well, versioned the same way. The bundle's `package.json` is packaging
+metadata that ClawHub needs to inspect and pack it, so the publish stamps the tag's version
+into it instead of tracking a number by hand. Both publishes run the official `clawhub` CLI
+under Node — upstream's plugin workflow inspects the artifact with `bun`, which the CLI
+refuses — and deploy through the `clawhub-publish` environment, which only accepts
+deployments from `main`. They authenticate with the `CLAWHUB_TOKEN` repository secret, which
+the workflow writes into the CLI's config file for the length of the job.
 
 ---
 

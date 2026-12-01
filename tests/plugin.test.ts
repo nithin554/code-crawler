@@ -77,6 +77,13 @@ interface PackageJson {
 
 const pkg = JSON.parse(read("package.json")) as PackageJson;
 const repository = pkg.repository.url.replace(/^git\+/, "").replace(/\.git$/, "");
+
+// The MCP configs pin the published server to a reviewed release. A floating
+// `npx -y @nithin554/code-crawler` can run any later release, including a
+// compromised one, with the user's permissions; ClawHub's audit flags it.
+const PINNED_SERVER = new RegExp(
+  `^${pkg.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}@\\d+\\.\\d+\\.\\d+$`
+);
 const agentManifest = JSON.parse(read("plugin.json")) as PluginManifest;
 const claudeManifest = JSON.parse(read(".claude-plugin/plugin.json")) as PluginManifest;
 const marketplace = JSON.parse(read(".claude-plugin/marketplace.json")) as Marketplace;
@@ -136,7 +143,15 @@ describe("plugin MCP configuration", () => {
     expect(server, "mcp.json has no code-crawler server").toBeDefined();
     expect(server.type).toBe("stdio");
     expect(server.command).toBe("npx");
-    expect(server.args).toEqual(["-y", pkg.name, "serve"]);
+    expect(server.args[0]).toBe("-y");
+    expect(server.args[1]).toMatch(PINNED_SERVER);
+    expect(server.args[2]).toBe("serve");
+  });
+
+  it("pins the server package so npx cannot resolve an unreviewed release", () => {
+    for (const config of [agentMcp, claudeMcp]) {
+      expect(config.mcpServers["code-crawler"].args[1]).toMatch(PINNED_SERVER);
+    }
   });
 
   it("resolves one database per project instead of pinning a shared file", () => {
@@ -159,7 +174,9 @@ describe("plugin MCP configuration", () => {
   it("gives Claude Code the same command and args", () => {
     const claudeServer = claudeMcp.mcpServers["code-crawler"];
     expect(claudeServer.command).toBe("npx");
-    expect(claudeServer.args).toEqual(["-y", pkg.name, "serve"]);
+    expect(claudeServer.args[0]).toBe("-y");
+    expect(claudeServer.args[1]).toMatch(PINNED_SERVER);
+    expect(claudeServer.args[2]).toBe("serve");
   });
 });
 
@@ -198,24 +215,42 @@ describe("ClawHub publishing", () => {
     }
   });
 
-  it("delegates the skill publish to the official ClawHub workflow", () => {
-    const workflow = read(".github/workflows/publish-clawhub.yml");
-    const refs = actionRefs(workflow, "openclaw/clawhub/.github/workflows/skill-publish.yml");
-    expect(refs.length).toBeGreaterThan(0);
-    expect(new Set(refs).size).toBe(1);
-    expect(workflow).toContain("skill_path: skills/code-crawler");
-    expect(workflow).toContain("owner: nithin554");
-    expect(workflow).toContain("dry_run: ${{ inputs.dry_run }}");
+  // The ClawHub audit flagged every unpinned `npx` in SKILL.md as a
+  // supply-chain risk: the registry can serve a different release later, with
+  // the reader's permissions. Both the setup utilities and the server are pinned.
+  it("pins every npx invocation the skill documents", () => {
+    const skill = read("skills/code-crawler/SKILL.md");
+    const packages = [...skill.matchAll(/npx[ \t]+(?:--yes[ \t]+|-y[ \t]+)?([^\s`"']+)/g)].map(
+      (match) => match[1]
+    );
+
+    expect(packages.length).toBeGreaterThan(0);
+    for (const name of packages) {
+      expect(name, `${name} is not pinned to a release`).toMatch(/@\d+\.\d+\.\d+/);
+    }
+    expect(skill).toContain(`${pkg.name}@`);
   });
 
-  // The skill workflow delegates to upstream, which names the secret
-  // `clawhub_token` and cannot be renamed by `secrets: inherit`. The plugin
-  // workflow runs the CLI itself, so it passes the value under its own name.
+  it("stamps the documented server pin to the published release", () => {
+    const publish = jobBlock(workflow(".github/workflows/publish-clawhub.yml"), "publish");
+    expect(publish).toContain("skills/code-crawler/SKILL.md");
+    expect(publish).toContain("no pinned");
+  });
+
+  it("publishes the skill with the ClawHub CLI instead of the reusable workflow", () => {
+    const text = workflow(".github/workflows/publish-clawhub.yml");
+    expect(text).not.toContain("uses: openclaw/clawhub/");
+    expect(text).toContain('npx --yes "clawhub@$CLAWHUB_CLI_VERSION"');
+    expect(text).toMatch(/^ {2}CLAWHUB_CLI_VERSION: "\d+\.\d+\.\d+"$/m);
+  });
+
+  // The CLI reads its credential from the JSON file named by
+  // CLAWHUB_CONFIG_PATH, so each workflow writes the secret there for the
+  // length of the job.
   it("passes the token to the publisher that reads it", () => {
     const skill = read(".github/workflows/publish-clawhub.yml");
-    expect(skill.match(/^ {6}clawhub_token: .+$/gm) ?? []).toEqual([
-      "      clawhub_token: ${{ secrets.CLAWHUB_TOKEN }}",
-      "      clawhub_token: ${{ secrets.CLAWHUB_TOKEN }}",
+    expect(skill.match(/^ {10}CLAWHUB_TOKEN: .+$/gm) ?? []).toEqual([
+      "          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}",
     ]);
 
     const plugin = workflow(".github/workflows/publish-plugin.yml");
@@ -233,30 +268,34 @@ describe("ClawHub publishing", () => {
     }
   });
 
-  // Upstream takes no `version` input and bumps the patch of the registry's
-  // latest version, so the version is owned by ClawHub rather than by the tag.
-  it("leaves the skill version to ClawHub instead of inventing one", () => {
-    const workflow = read(".github/workflows/publish-clawhub.yml");
-    expect(workflow).not.toMatch(/^\s*version:/m);
-    expect(workflow).not.toContain("--version");
+  // Upstream derives the version from whatever the registry calls "latest". A
+  // version that exists but is not yet promoted leaves "latest" one behind, so
+  // the next auto-bump collides and every merge fails until someone intervenes.
+  // Publishing the release tag explicitly removes that failure mode.
+  it("derives the skill version from the release tag", () => {
+    const text = workflow(".github/workflows/publish-clawhub.yml");
+    const prepare = jobBlock(text, "prepare");
+    expect(prepare).toContain("TAG: ${{ inputs.tag }}");
+    expect(prepare).toContain('VERSION="${TAG#v}"');
+    expect(text).toContain('--version "$VERSION"');
   });
 
-  // A floating `v1` ref does not exist upstream, so both publishers must pin a
-  // full release. Which release is Dependabot's to raise, so the versions are
-  // read and checked for shape, never restated. The CLI pin lives in a file
-  // Dependabot does not manage, so a reviewer still has to move it in step.
-  it("pins both ClawHub publishers to a release rather than a floating ref", () => {
-    const skill = read(".github/workflows/publish-clawhub.yml");
-    const refs = actionRefs(skill, "openclaw/clawhub/.github/workflows/skill-publish.yml");
-    expect(new Set(refs).size).toBe(1);
-    for (const ref of refs) {
-      expect(ref).toMatch(/^v\d+\.\d+\.\d+$/);
-    }
+  it("treats a version that already exists as published", () => {
+    const text = workflow(".github/workflows/publish-clawhub.yml");
+    expect(text).toContain("already exists");
+    expect(text).toContain("treating it as published.");
+  });
 
-    const plugin = workflow(".github/workflows/publish-plugin.yml");
-    const cliVersion = plugin.match(/CLAWHUB_CLI_VERSION: "([^"]+)"/)?.[1];
-    expect(cliVersion).toMatch(/^\d+\.\d+\.\d+$/);
-    expect(plugin).toContain('npx --yes "clawhub@$CLAWHUB_CLI_VERSION"');
+  // A floating `v1` ref does not exist upstream, so the CLI is pinned to a full
+  // release. Which release is a review decision, so the version is read and
+  // checked for shape, never restated.
+  it("pins both ClawHub publishers to a CLI release rather than a floating ref", () => {
+    for (const file of ["publish-clawhub", "publish-plugin"]) {
+      const text = workflow(`.github/workflows/${file}.yml`);
+      const cliVersion = text.match(/CLAWHUB_CLI_VERSION: "([^"]+)"/)?.[1];
+      expect(cliVersion).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(text).toContain('npx --yes "clawhub@$CLAWHUB_CLI_VERSION"');
+    }
   });
 
   it("is wired to the release tag created by the publish workflow", () => {
@@ -268,14 +307,17 @@ describe("ClawHub publishing", () => {
     expect(workflow).toContain("secrets: inherit");
   });
 
-  // Upstream makes exactly one attempt, so a throttle would otherwise turn an
-  // ordinary "Too many writes in a short period of time" into a failed release.
+  // The registry answers a burst of writes with "Too many writes in a short
+  // period of time". The skill publish retries in-process; the plugin publish
+  // keeps a separate retry job because its first attempt is allowed to fail.
   it("retries a throttled publish instead of failing the release", () => {
-    for (const file of ["publish-clawhub", "publish-plugin"]) {
-      const workflow = read(`.github/workflows/${file}.yml`);
-      expect(workflow).toContain("publish-retry:");
-      expect(workflow).toMatch(/if: .*!inputs\.dry_run/);
-    }
+    const skill = workflow(".github/workflows/publish-clawhub.yml");
+    expect(skill).toContain("for attempt in 1 2 3");
+    expect(skill).toContain("sleep ");
+
+    const plugin = workflow(".github/workflows/publish-plugin.yml");
+    expect(plugin).toContain("publish-retry:");
+    expect(plugin).toMatch(/if: .*!inputs\.dry_run/);
   });
 
   // A failed first attempt is only fatal when the retry fails too, otherwise a
@@ -301,23 +343,13 @@ describe("ClawHub publishing", () => {
     expect(retry).not.toMatch(/^ {8}continue-on-error:/m);
   });
 
-  // Nothing but `main` may write to the registries. A job that calls a reusable
-  // workflow cannot declare an environment, so the skill publishers sit behind a
-  // plain gate job; the plugin jobs declare the environment themselves, which is
-  // also what grants them the credential.
+  // Nothing but `main` may write to the registries. The skill publish job
+  // declares the environment itself, which is what enforces the branch policy;
+  // the plugin jobs do the same, behind a guard that keeps their credentials
+  // scoped.
   it("restricts both publishes to main through the publish environment", () => {
     const skill = workflow(".github/workflows/publish-clawhub.yml");
-    const blocks = skill.split(/\n(?= {2}[a-z][\w-]*:\n)/);
-    const guard = blocks.find((block) => block.startsWith("  guard:\n"));
-    expect(guard).toBeDefined();
-    expect(guard).toContain("environment: clawhub-publish");
-    expect(guard).not.toContain("uses:");
-
-    const publishers = blocks.filter((block) => block.includes("uses: openclaw/"));
-    expect(publishers.length).toBeGreaterThan(0);
-    for (const publisher of publishers) {
-      expect(publisher).toMatch(/^ {4}needs: guard$|^ {6}- guard$/m);
-    }
+    expect(jobBlock(skill, "publish")).toContain("environment: clawhub-publish");
 
     const plugin = workflow(".github/workflows/publish-plugin.yml");
     for (const job of ["publish", "publish-retry"]) {
@@ -325,6 +357,14 @@ describe("ClawHub publishing", () => {
       expect(block).toContain("environment: clawhub-publish");
       expect(block).toMatch(/^ {6}- guard$/m);
     }
+  });
+
+  // `mcp.json` ships in the npm tarball, and the server version it pins has to
+  // be the release the tarball carries rather than a stale hand-edited value.
+  it("pins the shipped npm MCP config to the release", () => {
+    const publish = jobBlock(workflow(".github/workflows/publish.yml"), "build-and-publish");
+    expect(publish).toContain('const file = "mcp.json"');
+    expect(publish).toContain("@nithin554/code-crawler@$VERSION");
   });
 
   // A reusable workflow can only narrow the GITHUB_TOKEN permissions of the job
@@ -351,19 +391,16 @@ describe("ClawHub publishing", () => {
       for (const grant of new Set(requested)) {
         expect(callerGrants).toContain(grant);
       }
-
-      if (job === "publish-clawhub") {
-        // Upstream mints an OIDC token to pin its own CLI source.
-        expect(requested).toContain("id-token: write");
-      }
     }
 
-    // The plugin publish authenticates with the stored token through the
-    // environment, so it must not ask for an OIDC token it never uses.
-    const plugin = workflow(".github/workflows/publish-plugin.yml");
-    expect(plugin.slice(plugin.indexOf("\njobs:\n"))).not.toContain("id-token: write");
+    // Both publishes authenticate with the stored token, so neither mints an
+    // OIDC token it would never use.
+    for (const file of ["publish-clawhub", "publish-plugin"]) {
+      const text = workflow(`.github/workflows/${file}.yml`);
+      expect(text.slice(text.indexOf("\njobs:\n"))).not.toContain("id-token: write");
+    }
 
-    // The called workflow uploads its inspector and publish reports.
+    // The plugin job downloads the tarball its pack job uploaded.
     expect(jobBlock(caller, "publish-clawhub-plugin")).toContain("actions: read");
   });
 });
@@ -390,7 +427,10 @@ describe("ClawHub plugin bundle", () => {
   it("mirrors the root manifests instead of drifting from them", () => {
     expect(bundleManifest).toEqual(claudeManifest);
     expect(bundleMcp).toEqual(claudeMcp);
-    expect(bundleMcp.mcpServers["code-crawler"].args).toEqual(["-y", pkg.name, "serve"]);
+    expect(bundleMcp.mcpServers["code-crawler"].args).toEqual(
+      claudeMcp.mcpServers["code-crawler"].args
+    );
+    expect(bundleMcp.mcpServers["code-crawler"].args[1]).toMatch(PINNED_SERVER);
   });
 
   // A `version` in the manifest would have to be bumped by hand and would
@@ -427,7 +467,9 @@ describe("ClawHub plugin bundle", () => {
     const pack = jobBlock(text, "pack");
 
     expect(pack).toContain("VERSION: ${{ needs.prepare.outputs.version }}");
-    expect(pack).toContain("pkg.version = process.env.VERSION;");
+    expect(pack).toContain("pkg.version = version;");
+    // The bundle's server pin has to name the same release it ships with.
+    expect(pack).toContain("plugins/code-crawler/.mcp.json");
     expect(pack).toContain("npm pack ./plugins/code-crawler");
   });
 
