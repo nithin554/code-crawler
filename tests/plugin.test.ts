@@ -537,6 +537,9 @@ describe("agent skill security scanning", () => {
     expect(scan).toContain("--no-llm");
     expect(scan).toContain("--fail-on-findings");
     expect(scan).toContain("--fail-on-incomplete");
+    // SkillSpector emits several runs with one tool driver; code scanning
+    // rejects them unless each has its own automation id.
+    expect(scan).toContain("automationDetails");
   });
 
   it("runs on every pull request and gates the release", () => {
