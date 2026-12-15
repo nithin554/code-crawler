@@ -131,6 +131,7 @@ export interface DependencyAlias {
 }
 
 /** Why a method is a root even though nothing in the source calls it. */
+// biome-ignore format: Biome 2.6.10 and 2.6.11 wrap this union differently.
 export type EntryPointKind =
   | "http"
   | "messaging"
